@@ -33,7 +33,11 @@ export default function EventReportModal({ event, onClose }) {
   };
 
   const pdf = () => {
-    if (!printReport(report)) setError("Allow pop-ups for this site to print or save the report as PDF.");
+    try {
+      printReport(report);
+    } catch {
+      setError("Could not open the print preview. Try Download Excel instead.");
+    }
   };
 
   return (
