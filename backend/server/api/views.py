@@ -7,11 +7,12 @@ from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from .models import User, Event, Attendance, Notification, SubmissionLog, Requirement, RequirementCompletion, Hobby, ActivityLog, ClearanceSetting
+from .semesters import active_semester, scope, is_closed, CLOSED_MESSAGE
 from .activity import record as log_activity, ACTION, FAILED, LOGIN
 from rest_framework import generics, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.exceptions import AuthenticationFailed, ValidationError
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -88,7 +89,10 @@ class LoginView(APIView):
     if not identifier or not password:
       return Response({"detail": "Invalid credentials"}, status=status.HTTP_401_UNAUTHORIZED)
 
-    if portal == "admin":
+    if portal == "any":
+      # the single login page: the account's role decides which portal opens next
+      candidates = User.objects.filter(student_id__iexact=identifier)
+    elif portal == "admin":
       candidates = User.objects.filter(student_id__iexact=identifier, role=UserRole.ADMIN.value)
     elif portal in ("scanner", "staff"):
       candidates = User.objects.filter(student_id__iexact=identifier, role__in=STAFF_ROLES)
@@ -272,7 +276,7 @@ class ClearanceSettingView(APIView):
 
   def get(self, request):
     try:
-      value = ClearanceSetting.objects.filter(pk=1).values_list("required_points", flat=True).first()
+      value = ClearanceSetting.objects.filter(semester=active_semester()).values_list("required_points", flat=True).first()
     except DatabaseError:
       value = None  # the migration is not applied yet: behave as automatic
     return Response({"required_points": value}, status=status.HTTP_200_OK)
@@ -295,7 +299,13 @@ class ClearanceSettingView(APIView):
           {"required_points": [f"Enter a number from 1 to {self.MAX_POINTS}."]}, status=status.HTTP_400_BAD_REQUEST
         )
     try:
-      ClearanceSetting.objects.update_or_create(pk=1, defaults={"required_points": value})
+      semester = active_semester()
+      setting = ClearanceSetting.objects.filter(semester=semester).first()
+      if setting is None:
+        ClearanceSetting.objects.create(semester=semester, required_points=value)
+      else:
+        setting.required_points = value
+        setting.save(update_fields=["required_points"])
     except DatabaseError:
       # most likely the migration for this table has not been applied on this database yet
       return Response(
@@ -575,7 +585,7 @@ class EventListCreateView(generics.ListCreateAPIView):
   permission_classes = [ReadAnyWriteAdmin]
 
   def get_queryset(self):
-    queryset = Event.objects.select_related("created_by").order_by("-created_at")
+    queryset = scope(Event.objects.select_related("created_by").order_by("-created_at"), self.request)
     category = self.request.query_params.get("category")
     if category:
       queryset = queryset.filter(category=category)
@@ -590,7 +600,7 @@ class EventListCreateView(generics.ListCreateAPIView):
     return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
   def perform_create(self, serializer):
-    saved = serializer.save(created_by=self.request.user)
+    saved = serializer.save(created_by=self.request.user, semester=active_semester())
     for event in saved if isinstance(saved, list) else [saved]:
       log_activity(self.request, self.request.user, ACTION, "event.created", event.title)
 
@@ -601,10 +611,14 @@ class EventView(generics.RetrieveUpdateDestroyAPIView):
   lookup_field = "event_id"
 
   def perform_update(self, serializer):
+    if is_closed(serializer.instance.semester):
+      raise ValidationError(CLOSED_MESSAGE)
     event = serializer.save()
     log_activity(self.request, self.request.user, ACTION, "event.updated", event.title)
 
   def perform_destroy(self, instance):
+    if is_closed(instance.semester):
+      raise ValidationError(CLOSED_MESSAGE)
     log_activity(self.request, self.request.user, ACTION, "event.deleted", instance.title)
     # take back the points awarded at this event before its attendance is removed
     with transaction.atomic():
@@ -655,7 +669,7 @@ class AttendanceListCreateView(generics.ListCreateAPIView):
   permission_classes = [ReadAnyWriteStaff]
 
   def get_queryset(self):
-    queryset = Attendance.objects.all().order_by("-timestamp")
+    queryset = scope(Attendance.objects.all().order_by("-timestamp"), self.request, "event__semester")
     # students only ever see their own attendance
     if not is_staff_member(self.request.user):
       return queryset.filter(user=self.request.user)
@@ -691,12 +705,16 @@ def clock(value):
   return value.strftime("%I:%M %p").lstrip("0")
 
 
-def scan_problem(event, timing_out):
-  """Why a scan can't happen right now, or None. Time in opens at the start time, time out
-  at the end time, and scanning stays open until an admin closes the event."""
-  if event.closed_at:
+def scan_problem(event, timing_out, at=None):
+  """Why a scan made at `at` (default: now) can't count, or None. Time in opens at the start
+  time, time out at the end time, and scanning stays open until an admin closes the event.
+  A scan stored on a device while offline counts if it was made before the event closed."""
+  if is_closed(event.semester):
+    return CLOSED_MESSAGE
+  at = at or timezone.now()
+  if event.closed_at and at >= event.closed_at:
     return "This event is closed. Scanning has ended."
-  now = timezone.localtime().replace(tzinfo=None)
+  now = timezone.localtime(at).replace(tzinfo=None)
   day = event.date.strftime("%b %d, %Y").replace(" 0", " ")
   opens = datetime.combine(event.date, event.start_time or time.min)
   if now < opens:
@@ -761,6 +779,7 @@ class EventReportView(APIView):
         "program": event.program_for[0] if event.program_for else "ALL",
         "closed_at": event.closed_at,
         "description": event.description or "",
+        "semester": event.semester.label if event.semester_id else "",
       },
       "totals": {
         "eligible": eligible,
@@ -792,6 +811,8 @@ class CloseEventView(APIView):
 
   def delete(self, request, event_id):
     event = get_object_or_404(Event, event_id=event_id)
+    if is_closed(event.semester):
+      return Response({"detail": CLOSED_MESSAGE}, status=status.HTTP_400_BAD_REQUEST)
     if event.closed_at is not None:
       event.closed_at = None
       event.save(update_fields=["closed_at"])
@@ -834,6 +855,80 @@ class ScanAttendanceView(APIView):
     if action != "already":
       log_activity(request, request.user, ACTION, f"attendance.{action}", f"{student.student_id} · {event.title}")
     return Response({"action": action, "record": AttendanceSerializer(record).data}, status=status.HTTP_200_OK)
+
+
+class BatchScanView(APIView):
+  """Many scans at once, uploaded by a kiosk that already showed each result on screen and keeps
+  unsent scans on the device while offline: {"scans": [{"client_id", "event", "user",
+  "scanned_at"}]}. Each scan is judged at the time it was made, in order. Re-sending a scan that
+  was already saved is harmless (it reports "already" or the same result)."""
+  permission_classes = [IsStaff]
+  MAX = 200
+  SKEW = timedelta(minutes=5)
+
+  def post(self, request):
+    scans = request.data.get("scans") if isinstance(request.data, dict) else None
+    if not isinstance(scans, list) or not scans:
+      return Response({"detail": "Send scans as a non-empty list."}, status=status.HTTP_400_BAD_REQUEST)
+    if len(scans) > self.MAX:
+      return Response({"detail": f"At most {self.MAX} scans per request."}, status=status.HTTP_400_BAD_REQUEST)
+
+    now = timezone.now()
+    events, people, results = {}, {}, []
+
+    def when(raw):
+      try:
+        at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if timezone.is_naive(at):
+          at = timezone.make_aware(at)
+      except (TypeError, ValueError):
+        return now
+      return min(at, now + self.SKEW)  # a device clock running fast cannot date a scan ahead
+
+    ordered = sorted((s for s in scans if isinstance(s, dict)), key=lambda s: str(s.get("scanned_at", "")))
+    for scan in ordered:
+      client_id = str(scan.get("client_id", ""))
+      at = when(scan.get("scanned_at"))
+      event_id, student_id = str(scan.get("event", "")), str(scan.get("user", "")).strip()
+      if event_id not in events:
+        events[event_id] = Event.objects.select_related("semester").filter(event_id=event_id).first() if event_id else None
+      if student_id.lower() not in people:
+        people[student_id.lower()] = User.objects.filter(student_id__iexact=student_id, role=UserRole.STUDENT).first()
+      event, student = events[event_id], people[student_id.lower()]
+
+      def result(state, message="", record=None):
+        results.append({"client_id": client_id, "status": state, "message": message,
+                        "record": AttendanceSerializer(record).data if record else None})
+
+      if event is None:
+        result("rejected", "The event no longer exists."); continue
+      if student is None:
+        result("rejected", "ID not recognized."); continue
+      if event.program_for and student.program not in event.program_for:
+        result("rejected", f"This event is only for {event.program_for[0]} students."); continue
+
+      existing = Attendance.objects.filter(user=student, event=event).first()
+      if existing is not None and existing.time_out is not None:
+        result("already", "Already timed in and out.", existing); continue
+      problem = scan_problem(event, timing_out=existing is not None, at=at)
+      if problem:
+        result("rejected", problem, existing); continue
+      if existing is None:
+        try:
+          with transaction.atomic():
+            record = Attendance.objects.create(user=student, event=event, timestamp=at, points_awarded=0, scanned_by=request.user)
+        except IntegrityError:
+          result("already", "Already timed in.", Attendance.objects.get(user=student, event=event)); continue
+        result("in", "", record)
+      else:
+        serializer = AttendanceSerializer(existing, data={"time_out": at}, partial=True)
+        serializer.is_valid(raise_exception=True)
+        result("out", "", serializer.save())
+
+    saved = sum(1 for r in results if r["status"] in ("in", "out"))
+    if saved:
+      log_activity(request, request.user, ACTION, "attendance.batch", f"{saved} scans")
+    return Response({"results": results}, status=status.HTTP_200_OK)
 
 
 # ---------------------------------------------------------------- notifications
@@ -900,7 +995,7 @@ class RequirementListCreateView(generics.ListCreateAPIView):
   permission_classes = [ReadAnyWriteAdmin]
 
   def perform_create(self, serializer):
-    requirement = serializer.save()
+    requirement = serializer.save(semester=active_semester())
     log_activity(self.request, self.request.user, ACTION, "requirement.created", requirement.title)
 
 class RequirementView(generics.RetrieveUpdateDestroyAPIView):
@@ -910,10 +1005,14 @@ class RequirementView(generics.RetrieveUpdateDestroyAPIView):
   lookup_field = "requirement_id"
 
   def perform_update(self, serializer):
+    if is_closed(serializer.instance.semester):
+      raise ValidationError(CLOSED_MESSAGE)
     requirement = serializer.save()
     log_activity(self.request, self.request.user, ACTION, "requirement.updated", requirement.title)
 
   def perform_destroy(self, instance):
+    if is_closed(instance.semester):
+      raise ValidationError(CLOSED_MESSAGE)
     log_activity(self.request, self.request.user, ACTION, "requirement.deleted", instance.title)
     instance.delete()
 
@@ -922,7 +1021,7 @@ class RequirementCompletionListView(generics.ListAPIView):
   permission_classes = [IsAuthenticated]
 
   def get_queryset(self):
-    queryset = RequirementCompletion.objects.all()
+    queryset = scope(RequirementCompletion.objects.all(), self.request, "requirement__semester")
     if not is_staff_member(self.request.user):
       return queryset.filter(student=self.request.user)
     student = self.request.query_params.get("student")
@@ -934,6 +1033,8 @@ class ToggleRequirementCompletionView(APIView):
   def post(self, request):
     student = get_object_or_404(User, student_id=request.data.get("student"))
     requirement = get_object_or_404(Requirement, requirement_id=request.data.get("requirement"))
+    if is_closed(requirement.semester):
+      return Response({"detail": CLOSED_MESSAGE}, status=status.HTTP_400_BAD_REQUEST)
     deleted, _ = RequirementCompletion.objects.filter(student=student, requirement=requirement).delete()
     if not deleted:
       RequirementCompletion.objects.create(student=student, requirement=requirement)

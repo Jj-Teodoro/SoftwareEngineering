@@ -1429,7 +1429,7 @@ class ClearanceSettingUnmigratedTest(TestCase):
   def test_saving_says_what_is_wrong_when_the_table_is_missing(self):
     from unittest import mock
     from django.db import DatabaseError
-    with mock.patch("api.views.ClearanceSetting.objects.update_or_create", side_effect=DatabaseError("no such table")):
+    with mock.patch("api.views.ClearanceSetting.objects.filter", side_effect=DatabaseError("no such table")):
       response = authenticated_client().patch("/api/settings/clearance", {"required_points": 40}, format="json")
     self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
     self.assertIn("migrate", response.data["detail"])
@@ -1721,3 +1721,141 @@ class EventReportTest(TestCase):
   def test_admins_only(self):
     scanner = authenticated_client(staff_user("scanner"))
     self.assertEqual(scanner.get(f"/api/event/{self.event.pk}/report").status_code, status.HTTP_403_FORBIDDEN)
+
+
+class SemesterTest(TestCase):
+
+  def setUp(self):
+    from api.models import Semester
+    self.Semester = Semester
+    self.admin = staff_user("admin")
+    self.client = authenticated_client(self.admin)
+    self.current = Semester.objects.get(is_active=True)  # created by the migration
+    self.student = make_user("2024-00001", program="BSIT")
+    self.event = Event.objects.create_event(title="Assembly", date=timezone.localdate(), default_points=10)
+    self.req = Requirement.objects.create(title="Shirt", point_value=5)
+    now = timezone.now()
+    Attendance.objects.create(user=self.student, event=self.event, timestamp=now, time_out=now, points_awarded=10)
+
+  def next_semester(self):
+    return self.client.post("/api/semester", {"school_year": "2027-2028", "term": "1ST",
+                                              "start_date": "2027-08-01", "end_date": "2027-12-20"}, format="json")
+
+  def test_new_records_join_the_active_semester(self):
+    self.assertEqual(self.event.semester, self.current)
+    self.assertEqual(self.req.semester, self.current)
+    created = self.client.post("/api/requirement", {"title": "Lanyard", "point_value": 5}, format="json")
+    self.assertEqual(str(created.data["semester"]), str(self.current.pk))
+
+  def test_validation(self):
+    bad = self.client.post("/api/semester", {"school_year": "2027-2029", "term": "1ST", "start_date": "2027-08-01", "end_date": "2027-07-01"}, format="json")
+    self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+    self.assertEqual(self.next_semester().status_code, status.HTTP_201_CREATED)
+    self.assertEqual(self.next_semester().status_code, status.HTTP_400_BAD_REQUEST)  # duplicate
+
+  def test_close_requires_closed_events(self):
+    nxt = self.next_semester().data
+    response = self.client.post(f"/api/semester/{self.current.pk}/close", {"next": nxt["semester_id"]}, format="json")
+    self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+    self.assertIn("Close every event", response.data["detail"])
+
+  def test_close_saves_clearance_and_switches(self):
+    self.client.patch("/api/settings/clearance", {"required_points": 10}, format="json")
+    self.client.post(f"/api/event/{self.event.pk}/close")
+    nxt = self.next_semester().data
+    response = self.client.post(f"/api/semester/{self.current.pk}/close", {"next": nxt["semester_id"]}, format="json")
+    self.assertEqual(response.status_code, status.HTTP_200_OK)
+    self.current.refresh_from_db()
+    self.assertIsNotNone(self.current.closed_at)
+    row = next(r for r in self.current.final_clearance if r["student_id"] == "2024-00001")
+    self.assertEqual((row["event_points"], row["total"], row["target"], row["cleared"]), (10, 10, 10, True))
+    # the new semester is active and starts empty
+    self.assertEqual(str(self.Semester.objects.get(is_active=True).pk), nxt["semester_id"])
+    self.assertEqual(self.client.get("/api/event").data, [])
+    self.assertEqual(self.client.get("/api/attendance").data, [])
+    self.assertEqual(self.client.get("/api/settings/clearance").data["required_points"], 10)  # carried over
+    # the closed semester can still be read, but not changed
+    old = self.client.get(f"/api/event?semester={self.current.pk}").data
+    self.assertEqual(len(old), 1)
+    edit = self.client.patch(f"/api/event/{self.event.pk}", {"title": "Changed"}, format="json")
+    self.assertEqual(edit.status_code, status.HTTP_400_BAD_REQUEST)
+    toggle = self.client.post("/api/requirement/completion/toggle", {"student": "2024-00001", "requirement": str(self.req.pk)}, format="json")
+    self.assertEqual(toggle.status_code, status.HTTP_400_BAD_REQUEST)
+    # the student sees their own result
+    student = APIClient(); student.force_authenticate(self.student)
+    mine = next(s for s in student.get("/api/semester").data if s["semester_id"] == str(self.current.pk))
+    self.assertTrue(mine["my_result"]["cleared"])
+
+  def test_only_admins_manage_semesters(self):
+    scanner = authenticated_client(staff_user("scanner"))
+    self.assertEqual(scanner.post("/api/semester", {"school_year": "2027-2028", "term": "1ST", "start_date": "2027-08-01", "end_date": "2027-12-20"}, format="json").status_code, 403)
+    self.assertEqual(scanner.get(f"/api/semester/{self.current.pk}/clearance").status_code, 403)
+
+
+class BatchScanTest(TestCase):
+
+  def setUp(self):
+    import datetime
+    self.dt = datetime
+    self.scanner = staff_user("scanner")
+    self.client = authenticated_client(self.scanner)
+    today = timezone.localdate()
+    self.event = Event.objects.create_event(title="Seminar", date=today, default_points=10,
+                                            start_time=datetime.time(0, 0), end_time=datetime.time(0, 1), program_for=["BSIT"])
+    self.a = make_user("2024-00001", program="BSIT")
+    self.b = make_user("2024-00002", program="BSIT")
+    self.cs = make_user("2024-00003", program="BSCS")
+
+  def at(self, minutes):
+    base = timezone.make_aware(self.dt.datetime.combine(timezone.localdate(), self.dt.time(0, 0)))
+    return (base + self.dt.timedelta(minutes=minutes)).isoformat()
+
+  def send(self, *scans):
+    return self.client.post("/api/attendance/batch", {"scans": [
+      {"client_id": f"c{i}", "event": str(self.event.pk), "user": u, "scanned_at": t} for i, (u, t) in enumerate(scans)]}, format="json")
+
+  def test_in_and_out_in_one_batch_use_the_scan_times(self):
+    r = self.send(("2024-00001", self.at(0.5)), ("2024-00001", self.at(2)), ("2024-00002", self.at(0.5)))
+    states = {x["client_id"]: x["status"] for x in r.data["results"]}
+    self.assertEqual(states, {"c0": "in", "c1": "out", "c2": "in"})
+    rec = Attendance.objects.get(user=self.a)
+    self.assertEqual(rec.points_awarded, 10)
+    self.a.refresh_from_db(); self.assertEqual(self.a.points, 10)
+
+  def test_early_time_out_wrong_program_and_unknown_are_rejected(self):
+    self.send(("2024-00001", self.at(0)))
+    r = self.send(("2024-00001", self.at(0.5)), ("2024-00003", self.at(0.5)), ("9999-99999", self.at(0.5)))
+    self.assertEqual([x["status"] for x in r.data["results"]], ["rejected"] * 3)
+    self.assertEqual(Attendance.objects.get(user=self.a).time_out, None)
+
+  def test_resending_is_harmless(self):
+    first = self.send(("2024-00001", self.at(0.5)))
+    again = self.send(("2024-00001", self.at(0.5)))
+    self.assertEqual(first.data["results"][0]["status"], "in")
+    self.assertIn(again.data["results"][0]["status"], ("already", "rejected"))
+    self.assertEqual(Attendance.objects.filter(user=self.a).count(), 1)
+
+  def test_offline_scans_made_before_closing_still_count(self):
+    Event.objects.filter(pk=self.event.pk).update(closed_at=timezone.now())
+    r = self.send(("2024-00001", self.at(0.5)))
+    self.assertEqual(r.data["results"][0]["status"], "in")
+    late = self.send(("2024-00002", (timezone.now() + self.dt.timedelta(minutes=1)).isoformat()))
+    self.assertEqual(late.data["results"][0]["status"], "rejected")
+
+  def test_students_cannot_upload_scans(self):
+    student = APIClient(); student.force_authenticate(self.a)
+    self.assertEqual(student.post("/api/attendance/batch", {"scans": [{"event": str(self.event.pk), "user": "2024-00001"}]}, format="json").status_code, 403)
+
+
+class SingleLoginTest(TestCase):
+
+  def login(self, identifier, password):
+    return APIClient().post("/api/auth/login", {"identifier": identifier, "password": password, "portal": "any"}, format="json")
+
+  def test_every_role_signs_in_on_one_page(self):
+    make_user("2024-00001")
+    staff_user("admin"); staff_user("scanner")
+    self.assertEqual(self.login("2024-00001", "JMC090907").data["user"]["role"], "student")
+    self.assertEqual(self.login("staff-admin", "StaffPass1").data["user"]["role"], "admin")
+    self.assertEqual(self.login("STAFF-SCANNER", "StaffPass1").data["user"]["role"], "scanner")
+    self.assertEqual(self.login("staff-admin", "wrong").status_code, status.HTTP_401_UNAUTHORIZED)

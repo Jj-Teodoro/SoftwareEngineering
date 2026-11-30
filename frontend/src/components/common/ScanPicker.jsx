@@ -1,7 +1,48 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FiAward, FiCalendar, FiCheckCircle, FiLock, FiMonitor, FiUsers } from "react-icons/fi";
 import { formatEventDate, getEventPhase, scanLockMessage, todayLocal, formatEventWhen } from "../../utils/events.js";
 import { EmptyState, PageHeader } from "./ui.jsx";
+import { clearRejected, rejectedScans, startScanSync, subscribe } from "../../utils/scanQueue.js";
+
+// Upload state of the scans saved on this device, and the scans the server did not accept
+// (for example a time out made before the end time on another kiosk), for an officer to review.
+function ScanSyncPanel({ students, events }) {
+  const [status, setStatus] = useState(null);
+  useEffect(() => {
+    startScanSync();
+    return subscribe(setStatus);
+  }, []);
+  if (!status) return null;
+  const rejected = rejectedScans();
+  const nameOf = (id) => students.find((s) => s.studentId === id)?.name || id;
+  const titleOf = (id) => events.find((e) => e.id === id)?.title || "an event";
+  return (
+    <div className="surface p-4 text-sm">
+      <p className={status.online ? "text-white/70" : "text-yellow-200"}>
+        {!status.online
+          ? `Offline: ${status.pending} scan${status.pending === 1 ? " is" : "s are"} saved on this device and will be uploaded when the connection returns.`
+          : status.pending
+          ? `Uploading ${status.pending} saved scan${status.pending === 1 ? "" : "s"}...`
+          : "All scans from this device are saved on the server."}
+      </p>
+      {rejected.length > 0 && (
+        <div className="mt-3 rounded-lg border border-red-400/30 bg-red-500/10 p-3">
+          <div className="flex items-center justify-between gap-3">
+            <p className="font-semibold text-red-200">{rejected.length} scan{rejected.length === 1 ? " was" : "s were"} not accepted</p>
+            <button type="button" onClick={clearRejected} className="btn-ghost btn-sm">Dismiss</button>
+          </div>
+          <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-red-100/90">
+            {rejected.map((r, i) => (
+              <li key={r.client_id || i}>
+                {nameOf(r.user)} · {titleOf(r.event)} · {new Date(r.scanned_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}: {r.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const PHASE_ORDER = { today: 0, upcoming: 1, done: 2 };
 
@@ -28,6 +69,7 @@ export default function ScanPicker({ events, students, presentCounts, onStartKio
   return (
     <div className="flex flex-col gap-5">
       <PageHeader title="Scan" subtitle={events.length > 0 ? `${openCount} open today` : undefined} />
+      <ScanSyncPanel students={students} events={events} />
 
       {events.length === 0 ? (
         <div className="surface"><EmptyState>No events yet. Create one from the Events tab first.</EmptyState></div>

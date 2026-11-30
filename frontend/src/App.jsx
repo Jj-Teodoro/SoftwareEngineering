@@ -6,9 +6,9 @@ import usePersistedState from "./hooks/usePersistedState";
 import LoadingScreen from "./components/common/LoadingScreen.jsx";
 import { ConfirmProvider } from "./components/common/ConfirmDialog.jsx";
 import StaffPresenceTracker from "./components/common/StaffPresenceTracker.jsx";
+import { startScanSync } from "./utils/scanQueue.js";
 
 // staff (admin + scanner)
-import StaffLogin from "./pages/staff/Login/Login";
 import StaffForcePasswordChange from "./pages/staff/Login/ForcePasswordChange";
 import DashboardShell from "./pages/staff/Dashboard/DashboardShell";
 import ScannerShell from "./pages/staff/ScannerShell";
@@ -69,6 +69,8 @@ function StaffPortal({ Shell }) {
   };
 
   if (currentUser) {
+    // scans saved on this device (for example while offline) upload whenever staff are signed in
+    startScanSync();
     return (
       <>
         <StaffPresenceTracker user={currentUser} app={currentPortal()} />
@@ -91,9 +93,11 @@ function StaffPortal({ Shell }) {
     );
   }
 
-  if (restoring) return <LoadingScreen />;
-
-  return <StaffLogin onLoginSuccess={setCurrentUser} />;
+  if (!restoring) {
+    // one login page for everyone: it sends staff back here after they sign in
+    window.location.replace("/#login");
+  }
+  return <LoadingScreen />;
 }
 
 function AdminPortal() {

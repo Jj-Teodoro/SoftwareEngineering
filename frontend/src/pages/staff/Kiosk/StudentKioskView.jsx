@@ -4,7 +4,8 @@ import CyberKiosk, { CyberKioskNotice } from "../../../components/common/CyberKi
 import aces_logo from "../../../assets/aceslogo.png";
 import oasis_logo from "../../../assets/oasis-logo.png";
 import { useStudents } from "../../../context/staff/StudentsContext";
-import { useEvents, scanEventAttendance } from "../../../context/staff/EventsContext";
+import { useEvents, useEventAttendance } from "../../../context/staff/EventsContext";
+import { useLocalScanner } from "../../../hooks/useLocalScanner.js";
 import { useStaffAuth } from "../../../context/staff/AuthContext";
 import { currentPortal } from "../../../api/portal";
 import { useReportLocation } from "../../../components/common/StaffPresenceTracker.jsx";
@@ -37,6 +38,10 @@ export default function StudentKioskView({ eventId, currentStaff, onExit }) {
   }, []);
 
   const event = events.find((e) => e.id === eventId);
+  // the event's records from the server (refreshed every few seconds) joined with the scans this
+  // device has not uploaded yet, so each scan is decided and shown at once
+  const { records } = useEventAttendance(eventId);
+  const scanner = useLocalScanner(event || { id: eventId }, records);
   const isRestricted = event?.programFilter && event.programFilter !== "ALL";
   useReportLocation("Kiosk", event?.title || "");
 
@@ -99,24 +104,8 @@ export default function StudentKioskView({ eventId, currentStaff, onExit }) {
       return;
     }
 
-    let scanned;
-    try {
-      scanned = await scanEventAttendance(event.id, student.studentId);
-    } catch (error) {
-      // e.g. time out not open yet, or the event was just closed
-      setResult({ id: Date.now(), type: "error", message: `${student.name}: ${error.message || "The scan did not go through."}` });
-      setScanValue("");
-      return;
-    }
-    const { action, record } = scanned;
-
-    setResult({
-      id: Date.now(),
-      type: action === "already" ? "info" : "success",
-      student,
-      action,
-      record,
-    });
+    // decided and shown at once; saved on this device and uploaded in the background
+    setResult({ id: Date.now(), ...scanner.scan(student) });
     setScanValue("");
   };
 
@@ -148,6 +137,7 @@ export default function StudentKioskView({ eventId, currentStaff, onExit }) {
       onScan={handleScan}
       inputRef={inputRef}
       result={result}
+      sync={scanner.status}
       exit={{
         show: showExitForm,
         password: exitPassword,

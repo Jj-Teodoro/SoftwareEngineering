@@ -176,7 +176,7 @@ class EventSerializer(serializers.ModelSerializer):
   class Meta:
     model = Event
     fields = "__all__"
-    read_only_fields = ["event_id", "created_at", "created_by", "last_notified_at", "closed_at"]
+    read_only_fields = ["event_id", "created_at", "created_by", "last_notified_at", "closed_at", "semester"]
 
   def get_created_by_name(self, event):
     creator = event.created_by
@@ -233,6 +233,8 @@ class AttendanceSerializer(serializers.ModelSerializer):
   def validate(self, attrs):
     user = attrs.get("user", getattr(self.instance, "user", None))
     event = attrs.get("event", getattr(self.instance, "event", None))
+    if event is not None and event.semester_id and event.semester.closed_at:
+      raise serializers.ValidationError("This semester is closed, so its records can no longer be changed.")
 
     duplicates = Attendance.objects.filter(user=user, event=event)
     if self.instance is not None:
@@ -299,7 +301,7 @@ class RequirementSerializer(serializers.ModelSerializer):
   class Meta:
     model = Requirement
     fields = "__all__"
-    read_only_fields = ["requirement_id", "created_at"]
+    read_only_fields = ["requirement_id", "created_at", "semester"]
 
   def validate_title(self, value):
     value = value.strip()

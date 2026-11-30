@@ -71,6 +71,7 @@ export default function AuthPage({ onAuthSuccess }) {
         setError("root", { type: "manual", message: result.message });
         return;
       }
+      if (result.redirect) return; // staff: on the way to /admin or /scanner
       onAuthSuccess?.(result.student);
       return;
     }
@@ -97,18 +98,18 @@ export default function AuthPage({ onAuthSuccess }) {
             <span className="h-2.5 w-2.5 rounded-full bg-[#febc2e]" />
             <span className="h-2.5 w-2.5 rounded-full bg-[#28c840]" />
             <span className="st-mono ml-2 truncate text-[11px] text-white/80">
-              oasis://student/{mode === "login" ? "login" : "recover"}
+              oasis://{mode === "login" ? "login" : "recover"}
             </span>
           </div>
 
           <div className="p-6 sm:p-7">
             <TypedLines lines={WELCOME_LINES} className="mb-3 text-[var(--series-b)]" />
             <h1 className="text-lg font-bold">
-              {mode === "login" ? "Student login" : "Forgot your password?"}
+              {mode === "login" ? "Log in to OASIS" : "Forgot your password?"}
             </h1>
             <p className="st-muted mt-1 text-sm">
               {mode === "login"
-                ? "Log in with your student number."
+                ? "Students use their student number; officers use their username."
                 : "Ask your admin for a new temporary password."}
             </p>
 
@@ -116,7 +117,7 @@ export default function AuthPage({ onAuthSuccess }) {
               <div className="mt-6">
                 <p className="rounded-lg border border-[var(--ok)] p-4 text-sm leading-relaxed text-[var(--ok)]">
                   Request sent. Your admin will give you a new temporary password. Log in with your student
-                  number and that password, then choose a new one.
+                  number or username and that password, then choose a new one.
                 </p>
                 <button type="button" onClick={() => switchMode("login")} className="st-btn-ghost mt-5 w-full">
                   Back to log in
@@ -127,20 +128,20 @@ export default function AuthPage({ onAuthSuccess }) {
                 {mode === "forgot" ? (
                   <Field
                     id="studentId"
-                    label="Student ID"
+                    label="Student number or username"
                     error={errors.studentId}
                     register={register}
-                    rules={{ required: "Student ID is required" }}
+                    rules={{ required: "Enter your student number or username" }}
                   />
                 ) : (
                   <>
                     <Field
                       id="studentNumber"
-                      label="Student number"
+                      label="Student number or username"
                       autoComplete="username"
                       error={errors.studentNumber}
                       register={register}
-                      rules={{ required: "Student number is required" }}
+                      rules={{ required: "Enter your student number or username" }}
                     />
                     <Field
                       id="password"

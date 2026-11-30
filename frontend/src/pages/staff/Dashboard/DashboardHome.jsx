@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../../../api/client.js";
 import {
   FiAward,
   FiCalendar,
@@ -92,6 +93,10 @@ export default function DashboardHome({ onNavigate }) {
   const activeCount = students.filter((s) => getActivity(s.studentId).active).length;
 
   const today = todayLocal();
+  const [activeSemester, setActiveSemester] = useState(null);
+  useEffect(() => {
+    api.semesters.list().then((list) => setActiveSemester(list.find((s) => s.is_active) || null)).catch(() => {});
+  }, []);
 
   // filters and sorting for the two cards
   const [studentQuery, setStudentQuery] = useState("");
@@ -152,7 +157,7 @@ export default function DashboardHome({ onNavigate }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <PageHeader title="Dashboard" subtitle="Clearance progress and what's happening today.">
+      <PageHeader title="Dashboard" subtitle={activeSemester ? `${activeSemester.label} · clearance progress and what's happening today.` : "Clearance progress and what's happening today."}>
         {QUICK_ACTIONS.map(({ to, label, icon: Icon }) => (
           <button key={to} type="button" onClick={() => onNavigate?.(to)} className="btn-ghost btn-sm">
             <Icon size={14} /> {label}

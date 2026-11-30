@@ -16,7 +16,7 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path
-from api import views
+from api import views, semesters
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 urlpatterns = [
@@ -35,6 +35,10 @@ urlpatterns = [
     path("api/user/me/password", views.ChangePasswordView.as_view(), name="change_password"),
     path("api/user/me/activity", views.MyActivityView.as_view(), name="my_activity"),
     path("api/settings/clearance", views.ClearanceSettingView.as_view(), name="clearance_setting"),
+    path("api/semester", semesters.SemesterListCreateView.as_view(), name="semesters"),
+    path("api/semester/<uuid:semester_id>", semesters.SemesterDetailView.as_view(), name="semester"),
+    path("api/semester/<uuid:semester_id>/close", semesters.CloseSemesterView.as_view(), name="close_semester"),
+    path("api/semester/<uuid:semester_id>/clearance", semesters.SemesterClearanceView.as_view(), name="semester_clearance"),
     path("api/user/me/presence", views.PresenceView.as_view(), name="presence"),
     path("api/user/register", views.CreateUserView.as_view(), name="register"),
     path("api/user/bulk", views.CreateUserBulkView.as_view(), name="import_user"),
@@ -56,6 +60,7 @@ urlpatterns = [
     path("api/event/<uuid:event_id>/report", views.EventReportView.as_view(), name="event_report"),
     path("api/attendance", views.AttendanceListCreateView.as_view(), name="attendance_list"),
     path("api/attendance/scan", views.ScanAttendanceView.as_view(), name="attendance_scan"),
+    path("api/attendance/batch", views.BatchScanView.as_view(), name="attendance_batch"),
     path("api/attendance/<uuid:attendance_id>", views.AttendanceView.as_view(), name="attendance_method"),
 
     # notifications

@@ -4,7 +4,8 @@ import { useConfirm } from "../../../components/common/ConfirmDialog.jsx";
 import { EmptyState, Section } from "../../../components/common/ui.jsx";
 import { formatEventDate, getEventPhase, scanLockMessage, formatEventWhen } from "../../../utils/events.js";
 import { useStudents } from "../../../context/staff/StudentsContext";
-import { useEvents, useEventAttendance, scanEventAttendance } from "../../../context/staff/EventsContext";
+import { useEvents, useEventAttendance } from "../../../context/staff/EventsContext";
+import { useLocalScanner } from "../../../hooks/useLocalScanner.js";
 import CreateEventModal from "../../../components/staff/CreateEventModal";
 import EventReportModal from "../../../components/staff/EventReportModal";
 
@@ -19,7 +20,19 @@ function formatTime(iso) {
 
 export default function EventDetailView({ event, onBack, onStartKiosk }) {
   const { students } = useStudents();
-  const { records, markPresent, markOut, unmarkPresent } = useEventAttendance(event.id);
+  const { records: serverRecords, markPresent, markOut, unmarkPresent } = useEventAttendance(event.id);
+  const scanner = useLocalScanner(event, serverRecords);
+  const records = useMemo(() => {
+    const merged = { ...serverRecords };
+    students.forEach((s) => {
+      const r = scanner.recordOf(s.studentId);
+      if (r && (!merged[s.studentId] || (!merged[s.studentId].timeOut && r.timeOut))) {
+        merged[s.studentId] = { ...(merged[s.studentId] || {}), timeIn: r.timeIn, timeOut: r.timeOut };
+      }
+    });
+    return merged;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverRecords, students, scanner.status]);
   const { notifyEvent, closeEvent, reopenEvent } = useEvents();
   const [closing, setClosing] = useState(false);
   const [showReport, setShowReport] = useState(false);
@@ -149,11 +162,9 @@ export default function EventDetailView({ event, onBack, onStartKiosk }) {
       return;
     }
 
-    let scanned;
-    try {
-      scanned = await scanEventAttendance(event.id, student.studentId);
-    } catch (error) {
-      setFeedback({ type: "error", message: `${student.name}: ${error.message}` });
+    const scanned = scanner.scan(student);
+    if (scanned.type === "error") {
+      setFeedback({ type: "error", message: scanned.message });
       setScanValue("");
       return;
     }

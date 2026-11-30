@@ -226,7 +226,7 @@ export default function Landing() {
           </p>
           <div className="mt-8 flex flex-wrap justify-center gap-3">
             <button type="button" onClick={goToLogin} className="st-btn px-8">
-              Student log in <FiArrowRight />
+              Log in <FiArrowRight />
             </button>
             <a href="#how" className="st-btn-ghost px-8 text-white">
               See how it works <FiArrowDown />
@@ -297,14 +297,14 @@ export default function Landing() {
               Ready to see your points?
             </h2>
             <p className="mx-auto mt-3 max-w-md text-sm font-medium opacity-80">
-              Log in with your student number. Your admin gives you a temporary password the first time.
+              Students log in with their student number, officers with their username. Your admin gives you a temporary password the first time.
             </p>
             <button
               type="button"
               onClick={goToLogin}
               className="st-mono mt-8 inline-flex h-12 items-center gap-2 rounded-lg bg-[#2a0507] px-8 text-sm font-bold uppercase tracking-wide text-white transition hover:brightness-125"
             >
-              Student log in <FiArrowRight />
+              Log in <FiArrowRight />
             </button>
           </div>
         </Reveal>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FiBell, FiCheck, FiLogOut, FiMoon, FiSend, FiSun } from "react-icons/fi";
 import { api } from "../../../api/client";
 import { splitName } from "../../../components/common/StudentIdCard.jsx";
@@ -51,6 +51,44 @@ function Detail({ label, value }) {
       <p className="st-label">{label}</p>
       <p className="mt-0.5 break-words text-sm">{value || "—"}</p>
     </div>
+  );
+}
+
+// The active semester and the student's final result in each closed semester.
+function SemestersPanel() {
+  const [semesters, setSemesters] = useState(null);
+  useEffect(() => {
+    api.semesters.list().then(setSemesters).catch(() => setSemesters([]));
+  }, []);
+  if (!semesters || semesters.length === 0) return null;
+  const active = semesters.find((s) => s.is_active);
+  const past = semesters.filter((s) => s.closed_at);
+  return (
+    <Panel title="Semesters">
+      {active && (
+        <p className="text-sm">
+          Current: <span className="font-semibold">{active.label}</span>
+        </p>
+      )}
+      {past.length > 0 ? (
+        <ul className="mt-3 space-y-2">
+          {past.map((s) => (
+            <li key={s.semester_id} className="st-inset flex items-center justify-between gap-3 px-3 py-2 text-sm">
+              <span className="font-semibold">{s.label}</span>
+              {s.my_result ? (
+                <span className={s.my_result.cleared ? "text-[var(--ok)]" : "st-muted"}>
+                  {s.my_result.total}/{s.my_result.target} pts · {s.my_result.cleared ? "Cleared" : "Not cleared"}
+                </span>
+              ) : (
+                <span className="st-muted">Not enrolled</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="st-muted mt-2 text-xs">Results of past semesters appear here once a semester is closed.</p>
+      )}
+    </Panel>
   );
 }
 
@@ -126,6 +164,8 @@ export default function SettingsPage({ onLogout, onNavigate }) {
           Edit my ID card
         </button>
       </Panel>
+
+      <SemestersPanel />
 
       <Panel title="Preferences">
         <Row title="Appearance" hint="Dark suits low light; light is easier in bright rooms.">

@@ -221,16 +221,30 @@ export async function request(path, options = {}) {
 }
 
 // portal: "staff" (username) or "student" (email or student ID)
-export async function login(identifier, password, portal) {
+// Where each role works after signing in on the single login page.
+export const PORTAL_OF_ROLE = { student: "user", admin: "admin", scanner: "scanner" };
+export const ADDRESS_OF_PORTAL = { user: "/", admin: "/admin", scanner: "/scanner" };
+
+// portal "any" (the single login page) accepts every role; the session is saved for the portal
+// of the account's role, so a staff member can then be sent to /admin or /scanner.
+export async function login(identifier, password, portal = "any") {
   const { access, refresh, user } = await send("/auth/login", {
     method: "POST",
     body: { identifier, password, portal },
     auth: false,
   });
-  saveTokens({ access, refresh });
-  scheduleSessionEnd();
-  announceSession();
-  return user;
+  const target = portal === "any" ? PORTAL_OF_ROLE[user.role] || "user" : currentPortal();
+  try {
+    localStorage.setItem(`oasis_${target}_access_token`, access);
+    localStorage.setItem(`oasis_${target}_refresh_token`, refresh);
+  } catch {
+    // storage unavailable; the session ends with the tab
+  }
+  if (target === currentPortal()) {
+    scheduleSessionEnd();
+    announceSession();
+  }
+  return { ...user, portal: target };
 }
 
 // Cancels the session on the server too, so the saved token can't be reused.
@@ -305,6 +319,8 @@ export const api = {
     update: (attendanceId, changes) => request(`/attendance/${attendanceId}`, { method: "PATCH", body: changes }),
     remove: (attendanceId) => request(`/attendance/${attendanceId}`, { method: "DELETE" }),
     scan: (eventId, studentId) => request("/attendance/scan", { method: "POST", body: { event: eventId, user: studentId } }),
+    // many scans at once: [{client_id, event, user, scanned_at}] -> {results: [{client_id, status, message}]}
+    batch: (scans) => request("/attendance/batch", { method: "POST", body: { scans } }),
   },
   notifications: {
     list: () => request("/notification"),
@@ -326,6 +342,14 @@ export const api = {
     clearance: () => request("/settings/clearance"),
     setClearance: (requiredPoints) =>
       request("/settings/clearance", { method: "PATCH", body: { required_points: requiredPoints } }),
+  },
+  semesters: {
+    // newest first; each with label, dates, is_active, closed_at, counts (and my_result for students)
+    list: () => request("/semester"),
+    create: (semester) => request("/semester", { method: "POST", body: semester }),
+    remove: (id) => request(`/semester/${id}`, { method: "DELETE" }),
+    close: (id, nextId) => request(`/semester/${id}/close`, { method: "POST", body: { next: nextId } }),
+    clearance: (id) => request(`/semester/${id}/clearance`),
   },
   hobbies: {
     list: () => request("/hobby"),

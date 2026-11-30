@@ -99,6 +99,37 @@ class EventManager(models.Manager):
     event.save(using=self._db)
     return event
 
+class Semester(models.Model):
+  """A school year and term. One semester is active at a time; events, requirements and the
+  points setting belong to one, and clearance is computed per semester."""
+  TERMS = [("1ST", "1st Semester"), ("2ND", "2nd Semester"), ("SUMMER", "Summer")]
+
+  semester_id = models.UUIDField(default=uuid.uuid4, primary_key=True)
+  school_year = models.CharField(max_length=9)  # 2026-2027
+  term = models.CharField(max_length=10, choices=TERMS)
+  start_date = models.DateField()
+  end_date = models.DateField()
+  is_active = models.BooleanField(default=False)
+  closed_at = models.DateTimeField(null=True, blank=True)
+  # saved when the semester is closed: one row per student with points, target and cleared
+  final_clearance = models.JSONField(default=list, blank=True)
+  created_at = models.DateTimeField(default=timezone.now)
+
+  class Meta:
+    constraints = [models.UniqueConstraint(fields=["school_year", "term"], name="unique_semester")]
+
+  @property
+  def label(self):
+    return f"{dict(self.TERMS).get(self.term, self.term)}, S.Y. {self.school_year}"
+
+  def __str__(self):
+    return self.label
+
+
+def _active_semester_id():
+  return Semester.objects.filter(is_active=True).values_list("pk", flat=True).first()
+
+
 class Event(models.Model):
   event_id = models.UUIDField(default=uuid.uuid4, primary_key=True)
   title = models.CharField(max_length=100)
@@ -110,6 +141,7 @@ class Event(models.Model):
   start_time = models.TimeField(null=True, blank=True)
   end_time = models.TimeField(null=True, blank=True)
   closed_at = models.DateTimeField(null=True, blank=True)
+  semester = models.ForeignKey(Semester, null=True, blank=True, on_delete=models.SET_NULL, related_name="events")
   default_points = models.IntegerField(default=0)
   program_for = models.JSONField(default=list, blank=True)
   image = models.TextField(blank=True)
@@ -124,6 +156,11 @@ class Event(models.Model):
   last_notified_at = models.DateTimeField(null=True, blank=True)
 
   objects = EventManager()
+
+  def save(self, *args, **kwargs):
+    if self.semester_id is None:  # new events belong to the active semester
+      self.semester_id = _active_semester_id()
+    super().save(*args, **kwargs)
 
   def __str__(self):
     if self.created_by is None:
@@ -227,10 +264,16 @@ class Requirement(models.Model):
   title = models.CharField(max_length=100)
   point_value = models.IntegerField(default=0)
   program_filter = models.CharField(max_length=100, default="ALL")
+  semester = models.ForeignKey(Semester, null=True, blank=True, on_delete=models.SET_NULL, related_name="requirements")
   created_at = models.DateTimeField(default=timezone.now)
 
   def applies_to(self, program):
     return self.program_filter in ("", "ALL") or self.program_filter == program
+
+  def save(self, *args, **kwargs):
+    if self.semester_id is None:  # new requirements belong to the active semester
+      self.semester_id = _active_semester_id()
+    super().save(*args, **kwargs)
 
 
 class RequirementCompletion(models.Model):
@@ -275,3 +318,5 @@ class ClearanceSetting(models.Model):
   student's program. A number set by an admin replaces that for everyone; earning more than
   the target is fine and still counts as cleared."""
   required_points = models.PositiveIntegerField(null=True, blank=True)
+  # one setting per semester (the row of the active semester is the one in use)
+  semester = models.ForeignKey(Semester, null=True, blank=True, on_delete=models.CASCADE, related_name="clearance_settings")

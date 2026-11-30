@@ -231,6 +231,7 @@ export default function CyberKiosk({
   inputRef,
   result,
   exit,
+  sync,
 }) {
   const isRestricted = event.programFilter && event.programFilter !== "ALL";
 
@@ -305,6 +306,17 @@ export default function CyberKiosk({
             </p>
           </div>
         </Window>
+
+        {sync && (
+          <p className="st-mono mt-4 text-center text-xs" style={{ color: sync.online ? "var(--text-faint)" : "var(--gold)" }}>
+            {!sync.online
+              ? `offline · ${sync.pending} scan${sync.pending === 1 ? "" : "s"} saved on this device`
+              : sync.pending
+              ? `saving ${sync.pending} scan${sync.pending === 1 ? "" : "s"}...`
+              : "all scans saved"}
+            {sync.rejected ? ` · ${sync.rejected} not accepted (see the Scan page)` : ""}
+          </p>
+        )}
 
         {result && <ResultCard result={result} />}
 
